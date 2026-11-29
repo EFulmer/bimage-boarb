@@ -163,3 +163,17 @@ async fn good_reply_redirects_properly() {
     assert_eq!(resp.status(), 303);
     assert_eq!(resp.headers()["location"], "/main/threads/1#p1");
 }
+
+#[tokio::test]
+async fn get_of_thread_on_nonexistent_board_returns_404_with_board_error() {
+    let pool = common::setup().await;
+    common::create_board(&pool).await;
+    common::create_thread(&pool).await;
+    let filter = bimage_boarb::routes(pool);
+    let resp = warp::test::request()
+        .path("/nosuchboard/threads/1")
+        .reply(&filter)
+        .await;
+    assert_eq!(resp.status(), 404);
+    assert!(String::from_utf8_lossy(resp.body()).contains("The board nosuchboard doesn't exist"));
+}
