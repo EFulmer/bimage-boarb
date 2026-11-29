@@ -319,9 +319,7 @@ async fn get_board(
     thread_form: &templates::ThreadForm<'_>,
 ) -> Result<maud::Markup, QueryError> {
     let board = queries::board_by_slug(pool, board_slug).await?;
-    let threads = queries::threads_by_board(pool, board.id)
-        .await
-        .map_err(QueryError::Db)?;
+    let threads = queries::threads_by_board(pool, board.id).await?;
     Ok(templates::board_page(&board, &threads, thread_form))
 }
 
