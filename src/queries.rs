@@ -14,13 +14,20 @@ pub async fn all_boards(pool: &SqlitePool) -> Result<Vec<models::Board>, sqlx::E
 pub async fn board_by_slug(
     pool: &SqlitePool,
     board_slug: &str,
-) -> Result<models::Board, sqlx::Error> {
-    sqlx::query_as::<_, models::Board>(
+) -> Result<models::Board, QueryError> {
+    let query_result = sqlx::query_as::<_, models::Board>(
         "select id, name, slug, description, active from boards where slug = ? and active = 1;",
     )
     .bind(board_slug)
     .fetch_one(pool)
-    .await
+    .await;
+    match query_result {
+        Ok(board) => Ok(board),
+        Err(sqlx::Error::RowNotFound) => {
+            Err(QueryError::NotFound(Object::Board(board_slug.to_owned())))
+        }
+        Err(e) => Err(QueryError::Db(e)),
+    }
 }
 
 pub async fn threads_by_board(
@@ -127,13 +134,8 @@ pub async fn insert_reply(
     // board exists at all.
     if bumped == 0 {
         tx.rollback().await?;
-        return match board_by_slug(pool, board_slug).await {
-            Ok(_) => Err(QueryError::NotFound(Object::Thread(new_post.thread_id))),
-            Err(sqlx::Error::RowNotFound) => {
-                Err(QueryError::NotFound(Object::Board(board_slug.to_owned())))
-            }
-            Err(e) => Err(QueryError::Db(e)),
-        };
+        board_by_slug(pool, board_slug).await?;
+        return Err(QueryError::NotFound(Object::Thread(new_post.thread_id)));
     }
 
     let new_post_id = sqlx::query_scalar(

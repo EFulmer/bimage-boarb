@@ -41,11 +41,11 @@ pub async fn boards(pool: SqlitePool) -> Response {
 pub async fn board(pool: SqlitePool, board_slug: String) -> Response {
     match get_board(&pool, &board_slug, &templates::ThreadForm::default()).await {
         Ok(board_template) => warp::reply::html(board_template.into_string()).into_response(),
-        Err(errors::GetBoardError::NotFound(board_slug)) => {
+        Err(QueryError::NotFound(Object::Board(board_slug))) => {
             tracing::warn!("board not present or inactive in database");
             board_not_found(&board_slug)
         }
-        Err(errors::GetBoardError::Db(error)) => {
+        Err(error) => {
             tracing::error!(?error, "query for board failed");
             internal_server_error_page()
         }
@@ -117,11 +117,11 @@ pub async fn new_thread(
                     StatusCode::UNPROCESSABLE_ENTITY,
                 )
                 .into_response(),
-                Err(errors::GetBoardError::NotFound(board_slug)) => {
+                Err(QueryError::NotFound(Object::Board(board_slug))) => {
                     tracing::warn!("board not found or inactive in database");
                     board_not_found(&board_slug)
                 }
-                Err(errors::GetBoardError::Db(error)) => {
+                Err(error) => {
                     tracing::error!(?error, "query for board failed");
                     internal_server_error_page()
                 }
@@ -317,16 +317,11 @@ async fn get_board(
     pool: &SqlitePool,
     board_slug: &str,
     thread_form: &templates::ThreadForm<'_>,
-) -> Result<maud::Markup, errors::GetBoardError> {
-    let board = queries::board_by_slug(pool, board_slug)
-        .await
-        .map_err(|e| match e {
-            Error::RowNotFound => errors::GetBoardError::NotFound(board_slug.to_string()),
-            e => errors::GetBoardError::Db(e),
-        })?;
+) -> Result<maud::Markup, QueryError> {
+    let board = queries::board_by_slug(pool, board_slug).await?;
     let threads = queries::threads_by_board(pool, board.id)
         .await
-        .map_err(errors::GetBoardError::Db)?;
+        .map_err(QueryError::Db)?;
     Ok(templates::board_page(&board, &threads, thread_form))
 }
 
@@ -339,8 +334,10 @@ async fn get_thread(
     let board = queries::board_by_slug(pool, board_slug)
         .await
         .map_err(|e| match e {
-            Error::RowNotFound => errors::GetThreadError::BoardNotFound(board_slug.to_string()),
-            e => errors::GetThreadError::Db(e),
+            QueryError::NotFound(_) => {
+                errors::GetThreadError::BoardNotFound(board_slug.to_string())
+            }
+            QueryError::Db(db_err) => errors::GetThreadError::Db(db_err),
         })?;
     let thread = queries::thread_by_id(pool, board.id, thread_id)
         .await
