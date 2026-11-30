@@ -21,7 +21,7 @@ pub async fn board_by_slug(
     .bind(board_slug)
     .fetch_optional(pool)
     .await?
-    .ok_or(QueryError::NotFound(Object::Board(board_slug.to_owned())))
+    .ok_or_else(|| QueryError::NotFound(Object::Board(board_slug.to_owned())))
 }
 
 pub async fn threads_by_board(
