@@ -177,3 +177,17 @@ async fn get_of_thread_on_nonexistent_board_returns_404_with_board_error() {
     assert_eq!(resp.status(), 404);
     assert!(String::from_utf8_lossy(resp.body()).contains("The board nosuchboard doesn't exist"));
 }
+
+#[tokio::test]
+async fn get_nonexistent_thread_on_real_board_returns_proper_404() {
+    let pool = common::setup().await;
+    common::create_board(&pool).await;
+    common::create_thread(&pool).await;
+    let filter = bimage_boarb::routes(pool);
+    let resp = warp::test::request()
+        .path("/main/threads/100000")
+        .reply(&filter)
+        .await;
+    assert_eq!(resp.status(), 404);
+    assert!(String::from_utf8_lossy(resp.body()).contains("This thread is unavailable..."));
+}
