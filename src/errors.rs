@@ -1,11 +1,4 @@
 #[derive(Debug)]
-pub enum GetThreadError {
-    BoardNotFound(String),
-    ThreadNotFound(i64),
-    Db(sqlx::Error),
-}
-
-#[derive(Debug)]
 pub enum QueryError {
     NotFound(Object),
     Db(sqlx::Error),
