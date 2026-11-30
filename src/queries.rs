@@ -15,19 +15,13 @@ pub async fn board_by_slug(
     pool: &SqlitePool,
     board_slug: &str,
 ) -> Result<models::Board, QueryError> {
-    let query_result = sqlx::query_as::<_, models::Board>(
+    sqlx::query_as::<_, models::Board>(
         "select id, name, slug, description, active from boards where slug = ? and active = 1;",
     )
     .bind(board_slug)
-    .fetch_one(pool)
-    .await;
-    match query_result {
-        Ok(board) => Ok(board),
-        Err(sqlx::Error::RowNotFound) => {
-            Err(QueryError::NotFound(Object::Board(board_slug.to_owned())))
-        }
-        Err(e) => Err(QueryError::Db(e)),
-    }
+    .fetch_optional(pool)
+    .await?
+    .ok_or(QueryError::NotFound(Object::Board(board_slug.to_owned())))
 }
 
 pub async fn threads_by_board(
@@ -51,15 +45,16 @@ pub async fn thread_by_id(
     pool: &SqlitePool,
     board_id: i64,
     thread_id: i64,
-) -> Result<models::Thread, sqlx::Error> {
+) -> Result<models::Thread, QueryError> {
     sqlx::query_as::<_, models::Thread>(
         "select id, board_id, created_at, bumped_at, active, title \
         from threads where id = ? and board_id = ? and active = 1 limit 1;",
     )
     .bind(thread_id)
     .bind(board_id)
-    .fetch_one(pool)
-    .await
+    .fetch_optional(pool)
+    .await? // surfaces the QueryError::Db here.
+    .ok_or(QueryError::NotFound(Object::Thread(thread_id)))
 }
 
 pub async fn posts_by_thread(

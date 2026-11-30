@@ -1,6 +1,6 @@
 use std::convert::Infallible;
 
-use sqlx::{Error, SqlitePool};
+use sqlx::SqlitePool;
 use warp::{
     Rejection, Reply,
     filters::body::BodyDeserializeError,
@@ -11,7 +11,7 @@ use warp::{
 };
 
 use crate::errors::{Object, QueryError};
-use crate::{errors, models, queries, templates};
+use crate::{models, queries, templates};
 
 const SCREEN_NAME_TOO_LONG_ERROR: &str = "Your screen name is too long.";
 const TITLE_TOO_LONG_ERROR: &str = "Your post's title is too long.";
@@ -63,15 +63,15 @@ pub async fn thread(pool: SqlitePool, board_slug: String, thread_id: i64) -> Res
     .await
     {
         Ok(thread_template) => warp::reply::html(thread_template.into_string()).into_response(),
-        Err(errors::GetThreadError::BoardNotFound(board_slug)) => {
+        Err(QueryError::NotFound(Object::Board(board_slug))) => {
             tracing::warn!("board not present or inactive in database");
             board_not_found(&board_slug)
         }
-        Err(errors::GetThreadError::ThreadNotFound(thread_id)) => {
+        Err(QueryError::NotFound(Object::Thread(thread_id))) => {
             tracing::warn!("thread not present or inactive in database");
             thread_not_found(thread_id)
         }
-        Err(errors::GetThreadError::Db(error)) => {
+        Err(QueryError::Db(error)) => {
             tracing::error!(?error, "query for thread or board failed");
             internal_server_error_page()
         }
@@ -222,15 +222,15 @@ pub async fn reply(
                     StatusCode::UNPROCESSABLE_ENTITY,
                 )
                 .into_response(),
-                Err(errors::GetThreadError::BoardNotFound(board_slug)) => {
+                Err(QueryError::NotFound(Object::Board(board_slug))) => {
                     tracing::warn!("board not present or inactive in database");
                     board_not_found(&board_slug)
                 }
-                Err(errors::GetThreadError::ThreadNotFound(thread_id)) => {
+                Err(QueryError::NotFound(Object::Thread(thread_id))) => {
                     tracing::warn!("thread not present or inactive in database");
                     thread_not_found(thread_id)
                 }
-                Err(errors::GetThreadError::Db(error)) => {
+                Err(QueryError::Db(error)) => {
                     tracing::error!(?error, "query for thread or board failed");
                     internal_server_error_page()
                 }
@@ -328,24 +328,10 @@ async fn get_thread(
     board_slug: &str,
     thread_id: i64,
     reply_form: &templates::ReplyForm<'_>,
-) -> Result<maud::Markup, errors::GetThreadError> {
-    let board = queries::board_by_slug(pool, board_slug)
-        .await
-        .map_err(|e| match e {
-            QueryError::NotFound(_) => {
-                errors::GetThreadError::BoardNotFound(board_slug.to_string())
-            }
-            QueryError::Db(db_err) => errors::GetThreadError::Db(db_err),
-        })?;
-    let thread = queries::thread_by_id(pool, board.id, thread_id)
-        .await
-        .map_err(|e| match e {
-            Error::RowNotFound => errors::GetThreadError::ThreadNotFound(thread_id),
-            e => errors::GetThreadError::Db(e),
-        })?;
-    let posts = queries::posts_by_thread(pool, thread.id)
-        .await
-        .map_err(errors::GetThreadError::Db)?;
+) -> Result<maud::Markup, QueryError> {
+    let board = queries::board_by_slug(pool, board_slug).await?;
+    let thread = queries::thread_by_id(pool, board.id, thread_id).await?;
+    let posts = queries::posts_by_thread(pool, thread.id).await?;
     Ok(templates::thread_page(&board, &thread, &posts, reply_form))
 }
 
