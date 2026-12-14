@@ -19,6 +19,18 @@ const TITLE_EMPTY_ERROR: &str = "Post titles cannot be empty";
 const POST_TOO_LONG_ERROR: &str = "Your post is too long.";
 const POST_EMPTY_ERROR: &str = "Your post cannot be empty.";
 
+impl Reply for QueryError {
+    fn into_response(self) -> Response {
+        use Object::*;
+        use QueryError::*;
+        match self {
+            NotFound(Board(board_name)) => board_not_found(&board_name),
+            NotFound(Thread(thread_id)) => thread_not_found(thread_id),
+            Db(_) => internal_server_error_page(),
+        }
+    }
+}
+
 pub fn healthz() -> impl warp::Reply {
     let resp_body = models::Healthz { ok: true };
     warp::reply::with_status(warp::reply::json(&resp_body), StatusCode::OK)
@@ -38,44 +50,29 @@ pub async fn boards(pool: SqlitePool) -> Response {
 }
 
 #[tracing::instrument(skip(pool))]
-pub async fn board(pool: SqlitePool, board_slug: String) -> Response {
-    match get_board(&pool, &board_slug, &templates::ThreadForm::default()).await {
-        Ok(board_template) => warp::reply::html(board_template.into_string()).into_response(),
-        Err(QueryError::NotFound(Object::Board(board_slug))) => {
-            tracing::warn!("board not present or inactive in database");
-            board_not_found(&board_slug)
-        }
-        Err(error) => {
-            tracing::error!(?error, "query for board failed");
-            internal_server_error_page()
-        }
-    }
+pub async fn board(pool: SqlitePool, board_slug: String) -> Result<Response, QueryError> {
+    let board_template = get_board(&pool, &board_slug, &templates::ThreadForm::default())
+        .await
+        .inspect_err(|e| tracing::error!(?e, "query for board failed"))?;
+    Ok(warp::reply::html(board_template.into_string()).into_response())
 }
 
 #[tracing::instrument(skip(pool))]
-pub async fn thread(pool: SqlitePool, board_slug: String, thread_id: i64) -> Response {
-    match get_thread(
+pub async fn thread(
+    pool: SqlitePool,
+    board_slug: String,
+    thread_id: i64,
+) -> Result<Response, QueryError> {
+    let thread_template = get_thread(
         &pool,
         &board_slug,
         thread_id,
         &templates::ReplyForm::default(),
     )
     .await
-    {
-        Ok(thread_template) => warp::reply::html(thread_template.into_string()).into_response(),
-        Err(QueryError::NotFound(Object::Board(board_slug))) => {
-            tracing::warn!("board not present or inactive in database");
-            board_not_found(&board_slug)
-        }
-        Err(QueryError::NotFound(Object::Thread(thread_id))) => {
-            tracing::warn!("thread not present or inactive in database");
-            thread_not_found(thread_id)
-        }
-        Err(QueryError::Db(error)) => {
-            tracing::error!(?error, "query for thread or board failed");
-            internal_server_error_page()
-        }
-    }
+    .inspect_err(|e| tracing::error!(?e, "query for thread or board failed"))?;
+    let response = warp::reply::html(thread_template.into_string()).into_response();
+    Ok(response)
 }
 
 #[tracing::instrument(skip(pool))]
@@ -83,26 +80,19 @@ pub async fn new_thread(
     pool: SqlitePool,
     board_slug: String,
     form: models::ThreadSubmission,
-) -> Response {
+) -> Result<Response, QueryError> {
     tracing::debug!(?board_slug, ?form, "got");
     match validate_thread_fields(&board_slug, &form) {
-        Ok(thread) => match queries::make_thread(&pool, thread).await {
-            Ok(thread_id) => {
-                tracing::info!(?thread_id, "new thread made");
-                let location = format!("/{board_slug}/threads/{thread_id}");
-                warp::reply::with_header(StatusCode::SEE_OTHER, "location", location)
-                    .into_response()
-            }
-            Err(QueryError::NotFound(_)) => {
-                // make_thread can only return a NotFound on the board
-                tracing::warn!("board not found or inactive in database");
-                board_not_found(&board_slug)
-            }
-            Err(QueryError::Db(error)) => {
-                tracing::error!(?error, "failed to create thread");
-                internal_server_error_page()
-            }
-        },
+        Ok(thread) => {
+            let thread_id = queries::make_thread(&pool, thread)
+                .await
+                .inspect_err(|e| tracing::error!(?e, "failed to create thread"))?;
+            tracing::info!(?thread_id, "new thread made");
+            let location = format!("/{board_slug}/threads/{thread_id}");
+            let response = warp::reply::with_header(StatusCode::SEE_OTHER, "location", location)
+                .into_response();
+            Ok(response)
+        }
         Err(errors) => {
             tracing::info!(?errors, "errors in new thread form");
             let rendered_form = templates::ThreadForm {
@@ -111,21 +101,10 @@ pub async fn new_thread(
                 body: &form.body,
                 errors: &errors,
             };
-            match get_board(&pool, &board_slug, &rendered_form).await {
-                Ok(board_template) => warp::reply::with_status(
-                    warp::reply::html(board_template.into_string()),
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                )
-                .into_response(),
-                Err(QueryError::NotFound(Object::Board(board_slug))) => {
-                    tracing::warn!("board not found or inactive in database");
-                    board_not_found(&board_slug)
-                }
-                Err(error) => {
-                    tracing::error!(?error, "query for board failed");
-                    internal_server_error_page()
-                }
-            }
+            let board_template = get_board(&pool, &board_slug, &rendered_form)
+                .await
+                .inspect_err(|e| tracing::error!(?e, "query for board failed"))?;
+            Ok(warp::reply::html(board_template.into_string()).into_response())
         }
     }
 }
@@ -171,42 +150,30 @@ pub async fn reply(
     board_slug: String,
     thread_id: i64,
     form: models::ReplySubmission,
-) -> Response {
+) -> Result<Response, QueryError> {
     // TODO: at some point it might be worth flattening this out via its own enum type encoding the
     // possible ways it can fail (PostReplyStatus::Ok(NewPost), BoardNotFound, ThreadNotFound,
     // DBError(sqlx::Error))
     match validate_reply_fields(thread_id, &form) {
         Ok(new_post) => {
             tracing::debug!(?new_post, "form submission valid, record to insert; ");
-            match queries::insert_reply(&pool, &board_slug, new_post).await {
-                Ok(post_id) => {
-                    let location = format!("/{board_slug}/threads/{thread_id}#p{post_id}");
-                    tracing::debug!(
-                        ?post_id,
-                        ?location,
-                        "it succeeded in inserting the reply! (n64 voice)"
-                    );
-                    warp::reply::with_header(
-                        // A 303 SEE OTHER will avoid form resubmission, i.e. duplicate replying.
-                        StatusCode::SEE_OTHER,
-                        "location",
-                        location,
-                    )
-                    .into_response()
-                }
-                Err(QueryError::NotFound(Object::Thread(thread_id))) => {
-                    tracing::warn!(?thread_id, "thread not present or inactive in database");
-                    thread_not_found(thread_id)
-                }
-                Err(QueryError::NotFound(Object::Board(board_slug))) => {
-                    tracing::warn!(?board_slug, "board not present or inactive in database");
-                    board_not_found(&board_slug)
-                }
-                Err(QueryError::Db(error)) => {
-                    tracing::error!(?error, "failed to insert reply");
-                    internal_server_error_page()
-                }
-            }
+            let post_id = queries::insert_reply(&pool, &board_slug, new_post)
+                .await
+                .inspect_err(|e| tracing::error!(?e, "failed to insert reply"))?;
+            let location = format!("/{board_slug}/threads/{thread_id}#p{post_id}");
+            tracing::debug!(
+                ?post_id,
+                ?location,
+                "it succeeded in inserting the reply! (n64 voice)"
+            );
+            let response = warp::reply::with_header(
+                // A 303 SEE OTHER will avoid form resubmission, i.e. duplicate replying.
+                StatusCode::SEE_OTHER,
+                "location",
+                location,
+            )
+            .into_response();
+            Ok(response)
         }
         Err(errors) => {
             tracing::debug!(?errors, "errors in form; ");
@@ -215,26 +182,15 @@ pub async fn reply(
                 body: &form.body,
                 errors: &errors,
             };
-            // TODO: eliminate repetition.
-            match get_thread(&pool, &board_slug, thread_id, &rendered_form).await {
-                Ok(thread_template) => warp::reply::with_status(
-                    warp::reply::html(thread_template.into_string()),
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                )
-                .into_response(),
-                Err(QueryError::NotFound(Object::Board(board_slug))) => {
-                    tracing::warn!("board not present or inactive in database");
-                    board_not_found(&board_slug)
-                }
-                Err(QueryError::NotFound(Object::Thread(thread_id))) => {
-                    tracing::warn!("thread not present or inactive in database");
-                    thread_not_found(thread_id)
-                }
-                Err(QueryError::Db(error)) => {
-                    tracing::error!(?error, "query for thread or board failed");
-                    internal_server_error_page()
-                }
-            }
+            let thread_template = get_thread(&pool, &board_slug, thread_id, &rendered_form)
+                .await
+                .inspect_err(|e| tracing::error!(?e, "query for thread or board failed"))?;
+            let response = warp::reply::with_status(
+                warp::reply::html(thread_template.into_string()),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+            .into_response();
+            Ok(response)
         }
     }
 }
