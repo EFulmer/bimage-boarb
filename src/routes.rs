@@ -37,16 +37,12 @@ pub fn healthz() -> impl warp::Reply {
 }
 
 #[tracing::instrument(skip(pool))]
-pub async fn boards(pool: SqlitePool) -> Response {
-    match queries::all_boards(&pool).await {
-        Ok(boards) => {
-            warp::reply::html(templates::boards_page(&boards).into_string()).into_response()
-        }
-        Err(error) => {
-            tracing::error!(?error, "all_boards query failed");
-            internal_server_error_page()
-        }
-    }
+pub async fn boards(pool: SqlitePool) -> Result<Response, QueryError> {
+    let boards = queries::all_boards(&pool)
+        .await
+        .inspect_err(|e| tracing::error!(?e, "all_boards query failed"))?;
+    let response = warp::reply::html(templates::boards_page(&boards).into_string()).into_response();
+    Ok(response)
 }
 
 #[tracing::instrument(skip(pool))]
@@ -104,7 +100,12 @@ pub async fn new_thread(
             let board_template = get_board(&pool, &board_slug, &rendered_form)
                 .await
                 .inspect_err(|e| tracing::error!(?e, "query for board failed"))?;
-            Ok(warp::reply::html(board_template.into_string()).into_response())
+            let response = warp::reply::with_status(
+                warp::reply::html(board_template.into_string()),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+            .into_response();
+            Ok(response)
         }
     }
 }
@@ -151,9 +152,6 @@ pub async fn reply(
     thread_id: i64,
     form: models::ReplySubmission,
 ) -> Result<Response, QueryError> {
-    // TODO: at some point it might be worth flattening this out via its own enum type encoding the
-    // possible ways it can fail (PostReplyStatus::Ok(NewPost), BoardNotFound, ThreadNotFound,
-    // DBError(sqlx::Error))
     match validate_reply_fields(thread_id, &form) {
         Ok(new_post) => {
             tracing::debug!(?new_post, "form submission valid, record to insert; ");

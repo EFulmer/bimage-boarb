@@ -68,6 +68,21 @@ async fn missing_fields_in_make_thread_post_returns_400() {
 }
 
 #[tokio::test]
+async fn bad_form_returns_422() {
+    let pool = common::setup().await;
+    common::create_board(&pool).await;
+    let filter = bimage_boarb::routes(pool);
+    let resp = warp::test::request()
+        .method("POST")
+        .path("/main")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body("screen_name=tester&title=&body=x")
+        .reply(&filter)
+        .await;
+    assert_eq!(resp.status(), 422);
+}
+
+#[tokio::test]
 async fn reply_post_to_existing_thread_with_missing_fields_returns_422() {
     let pool = common::setup().await;
     common::create_board(&pool).await;
