@@ -3,6 +3,7 @@ export RUST_LOG ?= bimage_boarb=debug,info
 export DB_NAME ?= bimage.db
 # DATABASE_URL is used by `sqlx` commands; `DB_NAME` is used by my code.
 export DATABASE_URL ?= sqlite:${DB_NAME}?mode=rwc
+export LISTEN_ADDR ?= 127.0.0.1:3030
 
 # Dev installation:
 tools:
